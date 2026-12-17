@@ -1,0 +1,98 @@
+---
+title: "What can MBTA ridership tell us about expanding service in outer Boston?"
+output: html_document
+---
+
+This portfolio revision builds on the ECON 305 group project *Public transit expansion outer Boston* (November 5, 2026). Jarrell Saget and classmates worked on the original project. The group used ChatGPT for code development, debugging, visualization and checking analytical problems. AI also assisted with this revision, data validation and documentation.
+
+## Check the two MBTA exports
+
+Run with Knit from this file or use the repository runner. The checks target the supplied snapshots.
+
+```{r inputs}
+n <- read.csv("../data/NTD_Reporting.csv", stringsAsFactors = FALSE)
+r <- read.csv("../data/rail.csv", stringsAsFactors = FALSE)
+stopifnot(nrow(n)==5020, nrow(r)==15761,
+  identical(names(n), c("month_of_service","daytype","daycount","route_or_line",
+                         "ridership_total","ridership_average","ObjectId")),
+  identical(names(r), c("season","route_id","route_name","train","direction_id",
+    "day_type_id","day_type_name","stop_time","stop_id","stopsequence",
+    "average_ons","average_offs","average_load","ObjectId")),
+  !anyNA(n), !anyDuplicated(n[c("month_of_service","daytype","route_or_line")]),
+  !anyDuplicated(n$ObjectId), !anyDuplicated(r$ObjectId))
+n$month <- as.Date(substr(n$month_of_service,1,10), "%Y/%m/%d")
+stopifnot(!anyNA(n$month))
+```
+
+## Comparing modes over the same months
+
+Use reported categories once. Bus includes Silver Line. Subway combines heavy and light rail. Reported aggregates can differ slightly from summed line values. July and August 2026 lack commuter rail. We compare the first six months of each year, weighting each reported weekday average by its weekday count.
+
+```{r modes}
+groups <- c("All Bus"="Bus","Heavy Rail"="Subway","Light Rail"="Subway",
+            "Commuter Rail"="Commuter rail")
+x <- subset(n, route_or_line %in% names(groups) & month >= as.Date("2019-01-01") &
+              format(month,"%m") <= "06")
+x$mode <- unname(groups[x$route_or_line])
+x$year <- format(x$month,"%Y")
+w <- subset(x, daytype=="Weekday")
+t <- subset(x, daytype=="Total")
+stopifnot(nrow(w)==192, nrow(t)==192, all(w$daycount>0),
+          all(tapply(w$daycount,list(w$month,w$mode),function(v) length(unique(v)))==1,na.rm=TRUE))
+june <- subset(t, month==as.Date("2026-06-01"))
+print(aggregate(ridership_total ~ mode, june, sum))
+monthly <- aggregate(ridership_average ~ month + year + mode + daycount,w,sum)
+trend <- with(monthly, tapply(ridership_average*daycount,list(year,mode),sum) /
+                        tapply(daycount,list(year,mode),sum))
+print(round(trend))
+write.csv(round(trend),"../reports/weekday.csv",row.names=TRUE)
+```
+
+```{r trend, fig.width=8, fig.height=5}
+draw_trend <- function() {
+  colors <- c("#126957","#B24720","#244A83")
+  par(mar=c(4,4.6,3,1))
+  matplot(as.integer(rownames(trend)),trend/1000,type="o",pch=16:18,
+          col=colors,lty=1,lwd=2,ylim=c(0,max(trend)/850),
+          main="Average weekday ridership, January to June",
+          xlab="Year",ylab="Thousands of rides")
+  legend("topright",colnames(trend),col=colors,lty=1,pch=16:18,horiz=TRUE,bty="n")
+}
+png("../visualizations/weekday.png",1200,750,res=150)
+draw_trend()
+invisible(dev.off())
+if (interactive() || isTRUE(getOption("knitr.in.progress"))) draw_trend()
+```
+
+## Where do riders board?
+
+Sum average boardings across recorded weekday trips at each station in Fall 2024. A boarding is a trip event. A person may board multiple times.
+
+```{r stations}
+f <- subset(r,season=="Fall 2024" & day_type_name=="weekday")
+key <- c("stop_id","route_id","direction_id","train")
+stopifnot(nrow(f)==5773,!anyNA(f[c(key,"average_ons")]),
+          all(nzchar(f$stop_id)),!anyDuplicated(f[key]))
+boards <- sort(tapply(f$average_ons,f$stop_id,sum),decreasing=TRUE)
+print(head(boards,5))
+```
+
+## Recorded stops at selected stations
+
+Count distinct route, direction and train combinations within each station. Both directions count. The four hubs serve several lines. These selected groups differ in network role and do not represent every Boston station.
+
+```{r coverage}
+hubs <- c("South Station","North Station","Back Bay","Ruggles")
+outer <- c("Readville","Fairmount","Forest Hills","Roslindale Village",
+  "Hyde Park","Talbot Avenue","Morton Street","Four Corners/Geneva",
+  "Blue Hill Avenue","Uphams Corner","West Roxbury","Highland","Bellevue")
+ids <- c(hubs,outer)
+calls <- table(unique(f[key])$stop_id)
+stopifnot(all(ids %in% names(calls)),!anyDuplicated(ids))
+stations <- data.frame(group=rep(c("Hub","Outer"),c(length(hubs),length(outer))),
+  station=ids,recorded_stops=as.integer(calls[ids]),boardings=as.numeric(boards[ids]))
+print(aggregate(recorded_stops ~ group,stations,mean))
+write.csv(stations,"../reports/stations.csv",row.names=FALSE)
+```
+
+The counts describe coverage in the ridership file. It does not establish complete schedules, actual departures, headways or waiting times. Lower observed boardings could reflect limited access. To evaluate expansion, compare scheduled and delivered service by time of day with population, travel times and unmet travel needs. Neither CSV measures neighborhood usage shares.
